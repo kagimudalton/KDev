@@ -102,11 +102,16 @@ pub fn start_web_preview(app: AppHandle, project: String, port: u16) -> Result<S
     }
 
     let mut servers = preview_servers().lock().map_err(|_| "preview process registry is unavailable".to_string())?;
-    if let Some((child, existing_port)) = servers.get_mut(&project) {
-        match child.try_wait().map_err(|e| format!("cannot inspect preview server: {e}"))? {
-            None => return Ok(format!("http://127.0.0.1:{existing_port}/")),
-            Some(_) => { servers.remove(&project); }
+    let existing_status = match servers.get_mut(&project) {
+        Some((child, _)) => Some(child.try_wait().map_err(|e| format!("cannot inspect preview server: {e}"))?),
+        None => None,
+    };
+    if let Some(status) = existing_status {
+        if status.is_none() {
+            let existing_port = servers.get(&project).map(|(_, p)| *p).unwrap_or(4173);
+            return Ok(format!("http://127.0.0.1:{existing_port}/"));
         }
+        servers.remove(&project);
     }
 
     let root = kdev_root()?;
