@@ -478,6 +478,7 @@ pub fn run() {
             project_tools::project_info,
             project_tools::install_project_dependencies,
             project_tools::start_web_preview,
+            project_tools::stop_web_preview,
             project_tools::run_project_file,
             project_tools::format_project_file,
             debugger::debugger_capability,
