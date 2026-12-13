@@ -65,13 +65,13 @@ function App(){
    await saveCurrentFile();
    const url=await invoke<string>("start_web_preview",{project,port:0});
    setPreviewUrl(url);setPreviewOpen(true);setPreviewVersion(v=>v+1);
-   setTerminal(v=>`${v}\\n> Web preview running at ${url}\\n`);
-  }catch(e){setPreviewError(String(e));setTerminal(v=>`${v}\\nKDev preview: ${String(e)}\\n`);}
+   setTerminal(v=>`${v}\n> Web preview running at ${url}\n`);
+  }catch(e){setPreviewError(String(e));setTerminal(v=>`${v}\nKDev preview: ${String(e)}\n`);}
   finally{setPreviewBusy(false);}
  }
  async function closeWebPreview(){
   setPreviewOpen(false);
-  try{await invoke("stop_web_preview",{project});}catch(e){setTerminal(v=>`${v}\\nKDev preview cleanup: ${String(e)}\\n`);}
+  try{await invoke("stop_web_preview",{project});}catch(e){setTerminal(v=>`${v}\nKDev preview cleanup: ${String(e)}\n`);}
  }
  async function runCurrentFile(){if(!activeFile||running)return;await saveCurrentFile();const rel=projectRelative(activePath,project);setRunning(true);setTerminal(v=>`${v}\nkdev@${project}:~$ run ${rel}\n`);try{const out=await invoke<string>("run_project_file",{project,relativePath:rel});setTerminal(v=>`${v}${out||"(no output)"}\n`)}catch(e){setTerminal(v=>`${v}KDev: ${String(e)}\n`)}finally{setRunning(false)}}
  async function formatCurrentFile(){if(!activeFile||running)return;await saveCurrentFile();const rel=projectRelative(activePath,project);setRunning(true);try{const out=await invoke<string>("format_project_file",{project,relativePath:rel});await openFile(activeFile.path);setTerminal(v=>`${v}\n> ${out||`formatted ${activeFile.name}`}\n`)}catch(e){setTerminal(v=>`${v}\nKDev: ${String(e)}\n`)}finally{setRunning(false)}}
