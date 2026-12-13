@@ -12,9 +12,9 @@ use tauri::AppHandle;
 use crate::paths::kdev_root;
 use crate::runtime::{resolve_tool, RuntimeSource};
 
-static PREVIEW_SERVERS: OnceLock<Mutex<HashMap<String, Child>>> = OnceLock::new();
+static PREVIEW_SERVERS: OnceLock<Mutex<HashMap<String, (Child, u16)>>> = OnceLock::new();
 
-fn preview_servers() -> &'static Mutex<HashMap<String, Child>> {
+fn preview_servers() -> &'static Mutex<HashMap<String, (Child, u16)>> {
     PREVIEW_SERVERS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -100,14 +100,9 @@ pub fn start_web_preview(app: AppHandle, project: String, port: u16) -> Result<S
     }
 
     let mut servers = preview_servers().lock().map_err(|_| "preview process registry is unavailable".to_string())?;
-    if let Some(child) = servers.get_mut(&project) {
+    if let Some((child, existing_port)) = servers.get_mut(&project) {
         match child.try_wait().map_err(|e| format!("cannot inspect preview server: {e}"))? {
-            None => {
-                // The project's server is already alive; reuse it rather than
-                // starting duplicate processes every time Preview is clicked.
-                let _ = port;
-                return Err("Preview is already running for this project. Close the preview panel and refresh it.".into());
-            }
+            None => return Ok(format!("http://127.0.0.1:{existing_port}/")),
             Some(_) => { servers.remove(&project); }
         }
     }
@@ -134,14 +129,14 @@ pub fn start_web_preview(app: AppHandle, project: String, port: u16) -> Result<S
         .spawn()
         .map_err(|e| format!("cannot start preview server: {e}"))?;
 
-    servers.insert(project, child);
+    servers.insert(project, (child, selected_port));
     Ok(format!("http://127.0.0.1:{selected_port}/"))
 }
 
 #[tauri::command]
 pub fn stop_web_preview(project: String) -> Result<(), String> {
     let mut servers = preview_servers().lock().map_err(|_| "preview process registry is unavailable".to_string())?;
-    if let Some(mut child) = servers.remove(&project) {
+    if let Some((mut child, _)) = servers.remove(&project) {
         let _ = child.kill();
         let _ = child.wait();
     }
