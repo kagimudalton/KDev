@@ -3,9 +3,11 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     collections::HashMap,
     sync::{Mutex, OnceLock},
+    thread,
+    time::Duration,
 };
 use tauri::AppHandle;
 
@@ -120,7 +122,7 @@ pub fn start_web_preview(app: AppHandle, project: String, port: u16) -> Result<S
     let selected_port = listener.local_addr().map_err(|e| e.to_string())?.port();
     drop(listener);
 
-    let child = Command::new(&python.executable)
+    let mut child = Command::new(&python.executable)
         .args(["-m", "http.server", &selected_port.to_string(), "--bind", "127.0.0.1"])
         .current_dir(dir)
         .stdin(Stdio::null())
@@ -128,6 +130,25 @@ pub fn start_web_preview(app: AppHandle, project: String, port: u16) -> Result<S
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("cannot start preview server: {e}"))?;
+
+    // Do not hand the frontend a URL until Python is actually listening.
+    let address = ("127.0.0.1", selected_port);
+    let mut ready = false;
+    for _ in 0..60 {
+        if TcpStream::connect(address).is_ok() {
+            ready = true;
+            break;
+        }
+        if let Some(status) = child.try_wait().map_err(|e| format!("cannot inspect preview server: {e}"))? {
+            return Err(format!("preview server exited during startup ({status})."));
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    if !ready {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("preview server did not start listening within 3 seconds.".into());
+    }
 
     servers.insert(project, (child, selected_port));
     Ok(format!("http://127.0.0.1:{selected_port}/"))
