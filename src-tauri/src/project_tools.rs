@@ -2,12 +2,21 @@ use serde::Serialize;
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
+    net::TcpListener,
+    collections::HashMap,
+    sync::{Mutex, OnceLock},
 };
 use tauri::AppHandle;
 
 use crate::paths::kdev_root;
 use crate::runtime::{resolve_tool, RuntimeSource};
+
+static PREVIEW_SERVERS: OnceLock<Mutex<HashMap<String, Child>>> = OnceLock::new();
+
+fn preview_servers() -> &'static Mutex<HashMap<String, Child>> {
+    PREVIEW_SERVERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 #[derive(Serialize)]
 pub struct ProjectInfo {
@@ -87,23 +96,56 @@ pub fn start_web_preview(app: AppHandle, project: String, port: u16) -> Result<S
     crate::security::require_unlocked()?;
     let dir = project_dir(&project)?;
     if !dir.join("index.html").is_file() {
-        return Err("Static preview requires an index.html in the project root.".into());
+        return Err("Static preview needs an index.html file in the project root. Create one first.".into());
     }
+
+    let mut servers = preview_servers().lock().map_err(|_| "preview process registry is unavailable".to_string())?;
+    if let Some(child) = servers.get_mut(&project) {
+        match child.try_wait().map_err(|e| format!("cannot inspect preview server: {e}"))? {
+            None => {
+                // The project's server is already alive; reuse it rather than
+                // starting duplicate processes every time Preview is clicked.
+                let _ = port;
+                return Err("Preview is already running for this project. Close the preview panel and refresh it.".into());
+            }
+            Some(_) => { servers.remove(&project); }
+        }
+    }
+
     let root = kdev_root()?;
     let python = resolve_tool(&app, &root, "python");
     if python.source == RuntimeSource::Missing {
-        return Err("Python was not found in the KDev runtime or on the host PATH; it is required for the built-in static preview server.".into());
+        return Err("KDev's bundled Python runtime is missing; the static preview server cannot start.".into());
     }
-    let port = if port == 0 { 4173 } else { port };
-    Command::new(&python.executable)
-        .args(["-m", "http.server", &port.to_string(), "--bind", "127.0.0.1"])
+
+    // Ask Windows for a free loopback port, then release it before starting
+    // Python's HTTP server. This avoids hard-coded port collisions.
+    let listener = TcpListener::bind(("127.0.0.1", if port == 0 { 0 } else { port }))
+        .map_err(|e| format!("cannot reserve preview port: {e}"))?;
+    let selected_port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    drop(listener);
+
+    let child = Command::new(&python.executable)
+        .args(["-m", "http.server", &selected_port.to_string(), "--bind", "127.0.0.1"])
         .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("cannot start preview server: {e}"))?;
-    Ok(format!("http://127.0.0.1:{port}"))
+
+    servers.insert(project, child);
+    Ok(format!("http://127.0.0.1:{selected_port}/"))
+}
+
+#[tauri::command]
+pub fn stop_web_preview(project: String) -> Result<(), String> {
+    let mut servers = preview_servers().lock().map_err(|_| "preview process registry is unavailable".to_string())?;
+    if let Some(mut child) = servers.remove(&project) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    Ok(())
 }
 
 fn run_tool_in_project(app: &AppHandle, dir: &std::path::Path, tool: &str, args: &[String]) -> Result<String, String> {
